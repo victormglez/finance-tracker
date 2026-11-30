@@ -4736,10 +4736,10 @@ function Expenses({
         </Field>
 
         {/* Optional: tag this expense to an event (wedding, trip, etc.) */}
-        {events?.length > 0 && (
+        {events?.some((e) => !e.archived) && (
           <Field label="Evento" hint="Opcional">
             <ChipSelect
-              options={events}
+              options={events.filter((e) => !e.archived || e.id === form.eventId)}
               value={form.eventId}
               onChange={(v) => setForm((f) => ({ ...f, eventId: v }))}
               getColor={(e) => e.color}
@@ -5250,7 +5250,7 @@ function Expenses({
                   {events?.length > 0 && (
                     <Field label="Evento" hint="Opcional">
                       <ChipSelect
-                        options={events}
+                        options={events.filter((e) => !e.archived || e.id === expenseEdit.eventId)}
                         value={expenseEdit.eventId}
                         onChange={(v) =>
                           setExpenseEdit((f) => ({ ...f, eventId: v }))
@@ -7374,6 +7374,27 @@ function Events({ events, expenses, categories, accounts, session, reloadAll }) 
     if (reloadAll) await reloadAll();
   };
 
+  // Archiving keeps the event row (and every expense's link to it) intact —
+  // it only drops out of the active list and the "Evento" pickers.
+  const setEventArchived = async (ev, archived) => {
+    const { error } = await sb
+      .from("events")
+      .update({ archived })
+      .eq("id", ev.id);
+    if (error) {
+      console.error("archive event failed:", error);
+      alert(
+        `No se pudo actualizar el evento:\n${error.message}\n\n¿Ya agregaste la columna "archived" a la tabla "events" en Supabase?`,
+      );
+      return;
+    }
+    setEditing(null);
+    if (reloadAll) await reloadAll();
+  };
+  const [showArchived, setShowArchived] = useState(false);
+  const activeEvents = events.filter((ev) => !ev.archived);
+  const archivedEvents = events.filter((ev) => ev.archived);
+
   const ColorPicker = ({ value, onChange }) => (
     <div style={{ display: "flex", gap: 8, flexWrap: "wrap" }}>
       {COLS.map((col) => (
@@ -7433,7 +7454,7 @@ function Events({ events, expenses, categories, accounts, session, reloadAll }) 
             Eventos
           </div>
           <div style={{ fontSize: 13, color: C.sub, marginTop: 2 }}>
-            {mxn(Object.values(totalByEvent).reduce((s, v) => s + v, 0))} gastado
+            {mxn(activeEvents.reduce((s, ev) => s + (totalByEvent[ev.id] || 0), 0))} gastado
           </div>
         </div>
         <button
@@ -7467,7 +7488,7 @@ function Events({ events, expenses, categories, accounts, session, reloadAll }) 
           gap: 10,
         }}
       >
-        {events.map((ev) => {
+        {activeEvents.map((ev) => {
           const spent = totalByEvent[ev.id] || 0;
           const pct = ev.budget > 0 ? (spent / ev.budget) * 100 : null;
           const charges = expenses
@@ -7655,13 +7676,102 @@ function Events({ events, expenses, categories, accounts, session, reloadAll }) 
             </div>
           );
         })}
-        {events.length === 0 && (
+        {activeEvents.length === 0 && (
           <div style={{ textAlign: "center", paddingTop: 60, color: C.muted }}>
             <div style={{ fontSize: 40 }}>🎉</div>
             <div style={{ marginTop: 10 }}>Sin eventos</div>
             <div style={{ fontSize: 12, marginTop: 4 }}>
               Crea uno para agrupar gastos de una boda, viaje, etc.
             </div>
+          </div>
+        )}
+
+        {archivedEvents.length > 0 && (
+          <div style={{ marginTop: 8 }}>
+            <button
+              onClick={() => setShowArchived((v) => !v)}
+              style={{
+                width: "100%",
+                background: "none",
+                border: "none",
+                cursor: "pointer",
+                padding: "8px 2px",
+                display: "flex",
+                alignItems: "center",
+                gap: 6,
+              }}
+            >
+              <span
+                style={{
+                  fontSize: 11,
+                  fontWeight: 800,
+                  color: C.muted,
+                  textTransform: "uppercase",
+                  letterSpacing: 1,
+                  flex: 1,
+                  textAlign: "left",
+                }}
+              >
+                📦 Archivados ({archivedEvents.length})
+              </span>
+              <span
+                style={{
+                  fontSize: 11,
+                  color: C.muted,
+                  transition: "transform .2s",
+                  transform: showArchived ? "rotate(180deg)" : "rotate(0deg)",
+                }}
+              >
+                ▾
+              </span>
+            </button>
+            {showArchived &&
+              archivedEvents.map((ev) => {
+                const spent = totalByEvent[ev.id] || 0;
+                const count = expenses.filter((e) => e.eventId === ev.id).length;
+                return (
+                  <div
+                    key={ev.id}
+                    style={{
+                      display: "flex",
+                      alignItems: "center",
+                      gap: 10,
+                      background: C.card,
+                      borderRadius: 14,
+                      padding: "10px 14px",
+                      marginBottom: 8,
+                      border: `1px solid ${C.border}`,
+                      borderLeft: `3px solid ${ev.color}`,
+                      opacity: 0.75,
+                    }}
+                  >
+                    <span style={{ fontSize: 18 }}>{ev.icon}</span>
+                    <div style={{ flex: 1, minWidth: 0 }}>
+                      <div style={{ fontSize: 13, fontWeight: 700, color: C.text }}>
+                        {ev.name}
+                      </div>
+                      <div style={{ fontSize: 10, color: C.muted }}>
+                        {mxn(spent)} · {count} gasto{count !== 1 ? "s" : ""}
+                      </div>
+                    </div>
+                    <button
+                      onClick={() => setEventArchived(ev, false)}
+                      style={{
+                        background: C.elevated,
+                        border: `1px solid ${C.border}`,
+                        borderRadius: 8,
+                        padding: "6px 10px",
+                        color: C.sub,
+                        fontSize: 11,
+                        fontWeight: 700,
+                        cursor: "pointer",
+                      }}
+                    >
+                      ↩️ Restaurar
+                    </button>
+                  </div>
+                );
+              })}
           </div>
         )}
       </div>
@@ -7739,24 +7849,40 @@ function Events({ events, expenses, categories, accounts, session, reloadAll }) 
             onChange={(v) => setEditForm((f) => ({ ...f, color: v }))}
           />
         </Field>
-        <button
-          onClick={deleteEvent}
-          style={{
-            width: "100%",
-            background: C.redDim,
-            border: `1px solid ${C.red}44`,
-            borderRadius: 12,
-            padding: "11px 0",
-            color: C.red,
-            fontSize: 13,
-            fontWeight: 700,
-            cursor: "pointer",
-            marginBottom: 8,
-            marginTop: 4,
-          }}
-        >
-          🗑 Eliminar evento
-        </button>
+        <div style={{ display: "flex", gap: 8, marginBottom: 8, marginTop: 4 }}>
+          <button
+            onClick={() => setEventArchived(editing, true)}
+            style={{
+              flex: 1,
+              background: C.elevated,
+              border: `1px solid ${C.border}`,
+              borderRadius: 12,
+              padding: "11px 0",
+              color: C.sub,
+              fontSize: 13,
+              fontWeight: 700,
+              cursor: "pointer",
+            }}
+          >
+            📦 Archivar
+          </button>
+          <button
+            onClick={deleteEvent}
+            style={{
+              flex: 1,
+              background: C.redDim,
+              border: `1px solid ${C.red}44`,
+              borderRadius: 12,
+              padding: "11px 0",
+              color: C.red,
+              fontSize: 13,
+              fontWeight: 700,
+              cursor: "pointer",
+            }}
+          >
+            🗑 Eliminar
+          </button>
+        </div>
         <SaveBtn onClick={saveEdit} color={editForm.color}>
           Guardar Cambios
         </SaveBtn>
@@ -8457,7 +8583,7 @@ function MSI({ plans, setPlans, accounts, subs, events, expenses, session, reloa
         {events?.length > 0 && (
           <Field label="Evento" hint="Opcional">
             <ChipSelect
-              options={events}
+              options={events.filter((e) => !e.archived || e.id === form.eventId)}
               value={form.eventId}
               onChange={(v) => setForm((f) => ({ ...f, eventId: v }))}
               getColor={(e) => e.color}
@@ -9449,6 +9575,7 @@ export default function App() {
         icon: ev.icon,
         color: ev.color,
         budget: ev.budget != null ? Number(ev.budget) : null,
+        archived: ev.archived || false,
       })),
     );
     setGoals(
