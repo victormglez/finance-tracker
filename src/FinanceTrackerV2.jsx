@@ -125,6 +125,36 @@ function openCycleRange(acc) {
   return { start: f(start), end: f(end) };
 }
 
+// When a statement containing MSI installments is paid, advance each plan's
+// paid_months to that installment's index. Using the index (not +1) makes it
+// idempotent — paying via a button and also ticking the Gastos checkbox
+// can't double-count — and it never moves a plan backwards.
+async function syncMsiPaidFromItems(items) {
+  const byPlan = {};
+  items.forEach((e) => {
+    if (!e.msiPlanId || !e.msiIndex) return;
+    byPlan[e.msiPlanId] = Math.max(byPlan[e.msiPlanId] || 0, e.msiIndex);
+  });
+  const ids = Object.keys(byPlan);
+  if (ids.length === 0) return;
+  const { data: rows, error } = await sb
+    .from("msi_plans")
+    .select("id, paid_months, total_months")
+    .in("id", ids);
+  if (error) {
+    console.error("msi sync fetch failed:", error);
+    return;
+  }
+  await Promise.all(
+    (rows || []).map((p) => {
+      const target = Math.min(byPlan[p.id], p.total_months);
+      return target > p.paid_months
+        ? sb.from("msi_plans").update({ paid_months: target }).eq("id", p.id)
+        : null;
+    }),
+  );
+}
+
 // MSI payment date sequence starting from purchaseDate
 function getMsiPaymentDates(purchaseDate, acc, numMonths) {
   if (!acc?.cutDay || !acc?.payDay) return [];
@@ -2120,7 +2150,10 @@ function Dashboard({
     });
     // Only mark the cycle as settled if this covers the full closed amount —
     // a partial payment shouldn't hide the remaining debt.
-    if (amt >= totalDue - 0.5) await markCyclePaid(payKey);
+    if (amt >= totalDue - 0.5) {
+      await markCyclePaid(payKey);
+      await syncMsiPaidFromItems(closedCycleCharges(payingCard));
+    }
     setPayingCard(null);
     setPayCardAmount("");
     if (reloadAll) await reloadAll();
@@ -3796,15 +3829,7 @@ function Expenses({
   };
   const markMsiInstallmentsPaid = async () => {
     if (!msiConfirmPayment) return;
-    const msiItems = msiConfirmPayment.items.filter((e) => e.msiPlanId);
-    const planIds = [...new Set(msiItems.map((e) => e.msiPlanId))];
-    await Promise.all(planIds.map(async (planId) => {
-      const plan = plans.find((pl) => pl.id === planId);
-      if (plan) {
-        const newPaid = Math.min(plan.paidM + 1, plan.totalM);
-        await sb.from("msi_plans").update({ paid_months: newPaid }).eq("id", planId);
-      }
-    }));
+    await syncMsiPaidFromItems(msiConfirmPayment.items);
     setMsiConfirmPayment(null);
     if (reloadAll) await reloadAll();
   };
@@ -5864,6 +5889,11 @@ function Expenses({
               );
               if (paidErr) console.error("paid_cycles write failed:", paidErr);
               else setPaidPayments((prev) => new Set(prev).add(cycleKey));
+              await syncMsiPaidFromItems(
+                expenses.filter(
+                  (e) => e.accountId === tdcAcc.id && e.paymentDate === cyclePd,
+                ),
+              );
             }
             setPayTDCForm((f) => ({ ...f, amount: "" }));
             setShowPayTDC(false);
